@@ -138,8 +138,9 @@ Notes on the model (from the official ComfyUI templates):
 - Edit mode: up to 16 reference images (official template exposes 10), refer to them as `<image1>`,
   `<image2>`, …; image 1 is the edit target and defines the output canvas. `resolution` is a total
   pixel budget (1024 default, 0 keeps original sizes).
-- Expect roughly 30–120 s per 1024×1024 image on one Spark; the first run after start is slower
-  because the weights are loaded from disk.
+- Measured on qspark04 (DGX Spark GB10, int8 + w4a8): about 20–26 s per 1024×1024 image at
+  25 steps, including the first run after start. Larger sizes (2048×2048) and more steps take
+  proportionally longer.
 
 ## 4. Remote MCP server on the Ubuntu Docker host
 

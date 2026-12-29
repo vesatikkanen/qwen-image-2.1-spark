@@ -135,7 +135,7 @@ Tools:
 - cancel_job: interrupts the running job (or a specific prompt_id).
 
 Notes:
-- A 1024x1024 image at 25 steps takes roughly 30-120 seconds on one DGX Spark; the first run after start is slower because models are loaded. Calls block until the image is ready, so use a generous timeout and do not start parallel generations (ComfyUI runs one prompt at a time).
+- A 1024x1024 image at 25 steps takes roughly 20-30 seconds on one DGX Spark (measured on qspark04); larger sizes and more steps take proportionally longer. Calls block until the image is ready, so use a generous timeout and do not start parallel generations (ComfyUI runs one prompt at a time).
 - Defaults follow the official ComfyUI template: 1024x1024, 25 steps, cfg 1.0, sampler euler, scheduler simple. Keep cfg at 1.0 unless you also use a negative prompt. Use multiples of 32 for width/height; 2048x2048 is supported natively but much slower.
 - For a transparent PNG, wrap the prompt as: "This is an RGBA format image with transparency. <description>. The image has an alpha channel and a transparent background."
 - Always report the seed and the saved file path from the tool result so the user can reproduce or find the image.
@@ -344,7 +344,7 @@ async def _run_job(
     description=(
         "Generate a photorealistic or illustrative image from a text prompt with Qwen-Image-2.1. "
         "Returns the PNG inline plus a JSON summary (seed, prompt_id, saved path). "
-        "Blocks until the image is ready (typically 30-120 s on a DGX Spark)."
+        "Blocks until the image is ready (typically 20-30 s for 1024x1024 at 25 steps on a DGX Spark)."
     ),
     annotations=_GEN_ANNOTATIONS,
     structured_output=False,
