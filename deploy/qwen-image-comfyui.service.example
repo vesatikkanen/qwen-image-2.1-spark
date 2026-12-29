@@ -1,5 +1,9 @@
-# Example systemd unit: run ComfyUI + Qwen-Image-2.1 as a service on the DGX Spark.
+# Reference systemd unit: run ComfyUI + Qwen-Image-2.1 as a service on the DGX Spark.
 #
+# Easiest: run ./deploy/install-service.sh, which fills in User/WorkingDirectory/ExecStart
+# for your checkout and installs this unit for you.
+#
+# Manual install:
 #   sudo cp deploy/qwen-image-comfyui.service.example /etc/systemd/system/qwen-image-comfyui.service
 #   sudo nano /etc/systemd/system/qwen-image-comfyui.service   # set User= and the repo path
 #   sudo systemctl daemon-reload
@@ -16,12 +20,16 @@ Type=simple
 User=CHANGE_ME
 WorkingDirectory=/home/CHANGE_ME/qwen-image-2.1-spark
 ExecStart=/home/CHANGE_ME/qwen-image-2.1-spark/start.sh
-Restart=on-failure
-RestartSec=10
+Environment=PYTHONUNBUFFERED=1
 # Optional overrides:
 # Environment=QWEN_LISTEN=0.0.0.0
 # Environment=QWEN_PORT=8188
 # Environment=QWEN_EXTRA_ARGS=--cache-ram 6 12
+Restart=on-failure
+RestartSec=10
+# ComfyUI handles SIGINT cleanly ("Stopped server"); give it time to release the GPU.
+KillSignal=SIGINT
+TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target

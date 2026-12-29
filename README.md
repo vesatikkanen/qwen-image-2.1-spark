@@ -55,7 +55,8 @@ docker-compose.yml         runs the MCP server next to your LLM gateway
 .env.example               copy to .env and set COMFYUI_URL + MCP_AUTH_TOKEN
 examples/copilot.mcp.json  native Copilot MCP config (VS Code Copilot, Copilot app, Copilot CLI)
 examples/vscode.mcp.json   editor-managed .vscode/mcp.json variant with a prompted token
-deploy/qwen-image-comfyui.service.example   optional systemd unit for the Spark
+deploy/install-service.sh  installs/starts/removes the systemd service on the Spark
+deploy/qwen-image-comfyui.service.example   reference systemd unit (what install-service.sh writes)
 ```
 
 ## 1. Install on qspark04
@@ -85,13 +86,42 @@ cd qwen-image-2.1-spark
 Everything lives inside the repo checkout. To put the big directories elsewhere, set
 `QWEN_VENV_DIR`, `QWEN_COMFY_DIR`, `QWEN_BASE_DIR` before running `./install.sh` and `./start.sh`.
 
-## 2. Start ComfyUI on qspark04
+## 2. Run ComfyUI on qspark04 as a service
+
+Install it as a systemd service so it runs in the background, survives logout and reboot, and
+restarts on failure. Run this as your normal user (not root); the script calls `sudo` itself:
+
+```bash
+cd ~/qwen-image-2.1-spark
+./deploy/install-service.sh
+```
+
+The script writes `/etc/systemd/system/qwen-image-comfyui.service` (running as you, from this
+checkout, via `./start.sh`), enables it at boot, starts it, and waits until
+`http://127.0.0.1:8188/api/system_stats` answers. If a manual `./start.sh` is still holding port
+8188, stop it with Ctrl+C first. Re-running the script is safe (it rewrites the unit and restarts).
+
+Day-to-day commands:
+
+```bash
+systemctl status qwen-image-comfyui          # state + last log lines
+journalctl -u qwen-image-comfyui -f          # follow logs
+sudo systemctl restart qwen-image-comfyui    # restart (e.g. after changing flags)
+sudo systemctl stop qwen-image-comfyui       # stop
+sudo systemctl disable --now qwen-image-comfyui   # stop and do not start at boot
+./deploy/install-service.sh --uninstall      # remove the unit
+```
+
+To change flags, edit the unit (`sudo systemctl edit --full qwen-image-comfyui`), uncomment or add
+`Environment=QWEN_EXTRA_ARGS=...`, then `sudo systemctl daemon-reload && sudo systemctl restart qwen-image-comfyui`.
+
+### Running in the foreground instead (for debugging)
 
 ```bash
 ./start.sh
 ```
 
-This runs `ComfyUI/main.py` with:
+Both `start.sh` and the service run `ComfyUI/main.py` with:
 
 ```
 --base-directory ./data --listen 0.0.0.0 --port 8188
@@ -104,7 +134,7 @@ This runs `ComfyUI/main.py` with:
   `QWEN_EXTRA_ARGS="--cache-ram 6 12 --vram-headroom 1"` passes extra ComfyUI flags.
 - ComfyUI has **no authentication**. Keep port 8188 on the trusted LAN or firewall it so only the
   Ubuntu Docker host can reach it.
-- To run it as a service, see `deploy/qwen-image-comfyui.service.example`.
+- `deploy/qwen-image-comfyui.service.example` is the reference unit if you prefer to install it by hand.
 
 Web UI (optional, for browsing outputs and experimenting with workflows):
 `http://192.168.2.104:8188`.
@@ -266,7 +296,7 @@ the Copilot app/CLI read.
 - **`ComfyUI at ... is not reachable`**: ComfyUI is not running on qspark04, is bound to
   127.0.0.1, or port 8188 is blocked between the Docker host and the Spark.
 - **401 from the MCP server**: the `Authorization: Bearer` header does not match `MCP_AUTH_TOKEN`.
-- **ComfyUI logs**: run `./start.sh` in the foreground or `journalctl -u qwen-image-comfyui -f`.
+- **ComfyUI logs**: `journalctl -u qwen-image-comfyui -f` (service) or run `./start.sh` in the foreground.
 - **ComfyUI API paths**: the client uses the `/api/...` prefixed routes (the unprefixed ones are
   deprecated upstream).
 
