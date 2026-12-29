@@ -1,0 +1,11 @@
+# Always store and check out text files with LF so shell scripts run on Linux
+# even when the repo is cloned or edited on Windows.
+* text=auto eol=lf
+
+# Binary files (never convert)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.safetensors binary
+*.whl binary
