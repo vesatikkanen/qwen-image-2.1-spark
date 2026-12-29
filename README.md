@@ -61,7 +61,9 @@ deploy/qwen-image-comfyui.service.example   optional systemd unit for the Spark
 ## 1. Install on qspark04
 
 Requirements: DGX Spark (aarch64 Linux, NVIDIA GB10, CUDA 13 capable driver), Python 3.12 with
-`venv`, `git`, `curl`, ~30 GB free disk (models ~14.3 GB + venv with PyTorch ~8–10 GB).
+`venv` and development headers (`python3.12-dev`), a C compiler (`gcc` / `build-essential`, needed
+by Triton at runtime), `git`, `curl`, ~30 GB free disk (models ~14.3 GB + venv with PyTorch ~8–10 GB).
+On a fresh Ubuntu: `sudo apt-get update && sudo apt-get install -y git curl build-essential python3.12 python3.12-venv python3.12-dev`.
 
 ```bash
 ssh <you>@qspark04
@@ -249,6 +251,11 @@ the Copilot app/CLI read.
 
 ## Tuning and troubleshooting
 
+- **`Execution failed in TextEncodeQwenImage21: subprocess.CalledProcessError: Command '['/usr/bin/gcc', .../triton/backends/nvidia/driver.c' ...]`**:
+  Triton (a PyTorch dependency) compiles a small CUDA helper with the system C compiler on first
+  use. Install the toolchain and Python headers, then restart ComfyUI:
+  `sudo apt-get update && sudo apt-get install -y build-essential python3.12-dev`.
+  Check with `.venv/bin/python -c "from triton.backends.nvidia.driver import CudaUtils; CudaUtils()"`.
 - **Out of memory / very slow**: pass `QWEN_EXTRA_ARGS="--cache-ram 4 8 --vram-headroom 1"` to
   `start.sh` (lower RAM cache thresholds, keep 1 GB extra free). `--cache-none` reduces memory
   further at the cost of re-running nodes.

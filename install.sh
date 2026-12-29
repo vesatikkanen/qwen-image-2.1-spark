@@ -35,6 +35,16 @@ need_cmd git "Install git (sudo apt-get install -y git)."
 need_cmd curl "Install curl (sudo apt-get install -y curl)."
 need_cmd sha256sum "Install coreutils."
 
+# Triton (pulled in by PyTorch) compiles its CUDA driver helper with the system C compiler
+# at runtime. Without gcc the first generation fails inside TextEncodeQwenImage21 with
+# "subprocess.CalledProcessError: Command '['/usr/bin/gcc', .../triton/backends/nvidia/driver.c' ...]".
+if ! command -v gcc >/dev/null 2>&1; then
+  die "gcc not found. Triton (used by PyTorch) compiles a small CUDA helper with gcc at runtime. Install it with: sudo apt-get update && sudo apt-get install -y build-essential python3.12-dev"
+fi
+if [[ ! -f "/usr/include/python$( "$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' )/Python.h" ]]; then
+  warn "Python development headers (Python.h) not found. Triton needs them to compile its CUDA helper. Install with: sudo apt-get install -y python3.12-dev"
+fi
+
 PYTHON_BIN="${PYTHON_BIN:-python3.12}"
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   if command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 12) else 1)'; then
@@ -119,6 +129,17 @@ if torch.cuda.is_available():
 else:
     raise SystemExit(1)
 PY
+
+log "Verifying that Triton can compile its CUDA driver helper (needs gcc + Python.h) ..."
+if ! "$VENV_PY" - <<'PY'
+import torch, triton
+from triton.backends.nvidia.driver import CudaUtils
+CudaUtils()
+print("triton", triton.__version__, "driver helper compiled OK")
+PY
+then
+  die "Triton could not compile its CUDA helper. Install the C toolchain and Python headers: sudo apt-get update && sudo apt-get install -y build-essential python3.12-dev"
+fi
 
 # ---------------------------------------------------------------------------
 # 4. Model files (resume + SHA-256 verification)
