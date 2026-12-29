@@ -1,0 +1,27 @@
+# Example systemd unit: run ComfyUI + Qwen-Image-2.1 as a service on the DGX Spark.
+#
+#   sudo cp deploy/qwen-image-comfyui.service.example /etc/systemd/system/qwen-image-comfyui.service
+#   sudo nano /etc/systemd/system/qwen-image-comfyui.service   # set User= and the repo path
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now qwen-image-comfyui
+#   journalctl -u qwen-image-comfyui -f
+[Unit]
+Description=ComfyUI with Qwen-Image-2.1 (int8 + w4a8)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Change to the Linux user that ran ./install.sh (the one that owns the repo checkout).
+User=CHANGE_ME
+WorkingDirectory=/home/CHANGE_ME/qwen-image-2.1-spark
+ExecStart=/home/CHANGE_ME/qwen-image-2.1-spark/start.sh
+Restart=on-failure
+RestartSec=10
+# Optional overrides:
+# Environment=QWEN_LISTEN=0.0.0.0
+# Environment=QWEN_PORT=8188
+# Environment=QWEN_EXTRA_ARGS=--cache-ram 6 12
+
+[Install]
+WantedBy=multi-user.target

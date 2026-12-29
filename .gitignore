@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+data/
+out/
+qwen-test-output/
+*.part
+.DS_Store

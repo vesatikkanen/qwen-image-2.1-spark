@@ -1,0 +1,39 @@
+# Remote MCP server for Qwen-Image-2.1.
+# Copy .env.example to .env, set MCP_AUTH_TOKEN and COMFYUI_URL, then:
+#   docker compose up -d --build
+services:
+  qwen-image-mcp:
+    build: .
+    image: qwen-image-mcp:latest
+    container_name: qwen-image-mcp
+    restart: unless-stopped
+    ports:
+      # Host port -> container port 8765. Change MCP_PUBLISH_PORT in .env if 8765 is taken.
+      - "${MCP_PUBLISH_PORT:-8765}:8765"
+    environment:
+      # ComfyUI on the Spark (qspark04). Must be reachable from this Docker host.
+      COMFYUI_URL: ${COMFYUI_URL:-http://192.168.2.104:8188}
+      # Shared secret clients must send as "Authorization: Bearer <token>".
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:?Set MCP_AUTH_TOKEN in .env (e.g. output of: openssl rand -hex 32)}
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8765"
+      # Generated images are saved here (inside the container) with a .json sidecar.
+      QWEN_SAVE_DIR: /data/images
+      # Reference images for edit_image may be given as paths under these directories.
+      QWEN_IMAGE_ROOTS: /data/images
+      QWEN_MAX_WAIT_SECONDS: ${QWEN_MAX_WAIT_SECONDS:-1800}
+      QWEN_DEFAULT_WIDTH: ${QWEN_DEFAULT_WIDTH:-1024}
+      QWEN_DEFAULT_HEIGHT: ${QWEN_DEFAULT_HEIGHT:-1024}
+      QWEN_DEFAULT_STEPS: ${QWEN_DEFAULT_STEPS:-25}
+      QWEN_DEFAULT_CFG: ${QWEN_DEFAULT_CFG:-1.0}
+      QWEN_DEFAULT_SAMPLER: ${QWEN_DEFAULT_SAMPLER:-euler}
+      QWEN_DEFAULT_SCHEDULER: ${QWEN_DEFAULT_SCHEDULER:-simple}
+      QWEN_MAX_UPLOAD_MB: ${QWEN_MAX_UPLOAD_MB:-25}
+      # Optional DNS-rebinding protection: comma-separated Host values clients use,
+      # e.g. "gateway.lan:8765,192.168.2.50:8765". Leave empty to disable.
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_LOG_LEVEL: ${MCP_LOG_LEVEL:-INFO}
+    volumes:
+      # Host folder ./data/images <-> /data/images in the container.
+      # Drop reference images here for edit_image, and pick generated images up from here.
+      - ./data/images:/data/images

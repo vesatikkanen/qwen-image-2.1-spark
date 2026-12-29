@@ -1,0 +1,19 @@
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "qwen-image-token",
+      "description": "Bearer token for the Qwen-Image MCP server (MCP_AUTH_TOKEN from the Ubuntu host's .env)",
+      "password": true
+    }
+  ],
+  "servers": {
+    "qwen-image": {
+      "type": "http",
+      "url": "http://gateway.lan:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer ${input:qwen-image-token}"
+      }
+    }
+  }
+}

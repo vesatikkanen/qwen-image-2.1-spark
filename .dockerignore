@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+.env.example
+**/__pycache__
+**/*.pyc
+data
+out
+qwen-test-output
+examples
+scripts
+*.md

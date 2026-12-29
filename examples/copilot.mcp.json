@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "qwen-image": {
+      "type": "http",
+      "url": "http://gateway.lan:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer ${QWEN_IMAGE_MCP_TOKEN}"
+      },
+      "tools": ["*"]
+    }
+  }
+}
