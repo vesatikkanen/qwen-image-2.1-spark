@@ -83,6 +83,21 @@ cd qwen-image-2.1-spark
 4. Downloads the three model files into `./data/models/...` with `curl -C -` (resume) and verifies
    size + SHA-256. Re-running skips finished files and resumes partial ones.
 
+### Optional: Turbo checkpoint (8 steps, ~3× faster)
+
+The Turbo variant is a drop-in replacement for the diffusion model file only — the text encoder
+and VAE stay the same. It is distilled for a fixed 8-step sigma schedule, so it is roughly 3×
+faster than the base model at slightly lower fidelity (good for drafts and multi-reference edits).
+
+```bash
+./install.sh --turbo        # or: QWEN_INSTALL_TURBO=1 ./install.sh
+```
+
+This downloads `diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors` (~7.26 GB, SHA-256
+verified) next to the base model. Both models can stay installed; the base model remains the
+default and Turbo is selected per request (`turbo=true` on the MCP tools, `--turbo` on
+`test_generate.py`). `get_status` reports `models_ready.turbo_unet` and `turbo.enabled`.
+
 Everything lives inside the repo checkout. To put the big directories elsewhere, set
 `QWEN_VENV_DIR`, `QWEN_COMFY_DIR`, `QWEN_BASE_DIR` before running `./install.sh` and `./start.sh`.
 
@@ -152,6 +167,8 @@ python3 scripts/test_generate.py --url http://192.168.2.104:8188 \
 python3 scripts/test_generate.py --edit photo.png --prompt "Make <image1> look like a watercolor painting"
 python3 scripts/test_generate.py --edit room.png --edit sofa.png \
     --prompt "Place the sofa from <image2> into the room in <image1>, photorealistic"
+python3 scripts/test_generate.py --turbo                       # 8-step Turbo checkpoint
+python3 scripts/test_generate.py --turbo --edit photo.png --prompt "Make <image1> a watercolor painting"
 ```
 
 The script uses only the Python standard library and the graph builders in `mcp/workflows.py`.
@@ -171,6 +188,14 @@ Notes on the model (from the official ComfyUI templates):
 - Measured on qspark04 (DGX Spark GB10, int8 + w4a8): about 20–26 s per 1024×1024 image at
   25 steps, including the first run after start. Larger sizes (2048×2048) and more steps take
   proportionally longer.
+- Turbo (`--turbo` / `turbo=true`): 8 steps with the fixed sigma schedule
+  `1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0` (euler, cfg 1.0).
+  `--steps` and `--scheduler` are ignored in Turbo mode. The official Turbo templates use the
+  `qwen3vl_8b_int8_convrot` text encoder; the w4a8 encoder used here is compatible (same model,
+  different quantization) and is what the base setup already has installed.
+- Edit jobs are much heavier than text-to-image: measured on qspark04, 1 reference at resolution
+  1024 took 112–306 s, 2 references 263 s, and 5 references at resolution 1536 took 937 s
+  (~15.6 min). Prefer resolution 1024 and 1–3 references, or Turbo for drafts.
 
 ## 4. Remote MCP server on the Ubuntu Docker host
 
@@ -203,10 +228,14 @@ curl http://127.0.0.1:8765/health
 
 | Tool | Purpose |
 |---|---|
-| `generate_image` | Text-to-image. Returns the PNG inline plus JSON (seed, prompt_id, saved path, timing). |
-| `edit_image` | Instruction-based edit / multi-reference composition from 1–16 images. |
-| `get_status` | ComfyUI reachability, versions, RAM/VRAM, queue length, installed models. |
+| `generate_image` | Text-to-image. Returns the PNG inline plus JSON (seed, prompt_id, saved path, timing). `turbo=true` uses the 8-step Turbo checkpoint. |
+| `edit_image` | Instruction-based edit / multi-reference composition from 1–16 images. `turbo=true` uses the 8-step Turbo checkpoint. |
+| `get_status` | ComfyUI reachability, versions, RAM/VRAM, queue length, installed models, Turbo availability. |
 | `cancel_job` | Interrupt the running job (or a specific `prompt_id`). |
+
+Turbo is selected per call with `turbo=true`; it requires the Turbo checkpoint on the Spark
+(`./install.sh --turbo`). `QWEN_TURBO_UNET_NAME` on the MCP container overrides the file name;
+set it to an empty string to disable the option.
 
 If the client disconnects or cancels the request (e.g. Stop in Copilot), the server interrupts the
 ComfyUI job so the GPU is not left busy.

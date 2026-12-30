@@ -29,6 +29,9 @@ services:
       QWEN_DEFAULT_SAMPLER: ${QWEN_DEFAULT_SAMPLER:-euler}
       QWEN_DEFAULT_SCHEDULER: ${QWEN_DEFAULT_SCHEDULER:-simple}
       QWEN_MAX_UPLOAD_MB: ${QWEN_MAX_UPLOAD_MB:-25}
+      # Optional Turbo checkpoint (8 steps, ~3x faster). Set QWEN_TURBO_UNET_NAME to an empty
+      # string to disable the turbo=true option; get_status reports whether the file is installed.
+      QWEN_TURBO_UNET_NAME: ${QWEN_TURBO_UNET_NAME:-qwen_image_2.1_turbo_int8_convrot.safetensors}
       # Optional DNS-rebinding protection: comma-separated Host values clients use,
       # e.g. "gateway.lan:8765,192.168.2.50:8765". Leave empty to disable.
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}

@@ -9,6 +9,8 @@ Examples (run on the Spark, or anywhere that can reach ComfyUI):
     python3 scripts/test_generate.py --edit photo.png --prompt "Make <image1> look like a watercolor painting"
     python3 scripts/test_generate.py --edit base.png --edit product.png \
         --prompt "Place the product from <image2> on the table in <image1>, photorealistic"
+    python3 scripts/test_generate.py --turbo                  # 8-step Turbo checkpoint (~3x faster)
+    python3 scripts/test_generate.py --turbo --edit photo.png --prompt "Make <image1> a watercolor painting"
     python3 scripts/test_generate.py --status                 # only check reachability + installed models
 
 The generated PNG is saved to ./qwen-test-output/ (override with --output-dir).
@@ -38,6 +40,9 @@ from workflows import (  # noqa: E402
     DEFAULT_VAE,
     SAMPLERS,
     SCHEDULERS,
+    TURBO_SIGMAS,
+    TURBO_STEPS,
+    TURBO_UNET,
     build_edit,
     build_txt2img,
 )
@@ -132,7 +137,12 @@ def print_status(base_url: str) -> int:
     for dev in stats.get("devices", []):
         print(f"  device: {dev.get('name')} ({dev.get('type')}) VRAM {dev.get('vram_free', 0) / 1024**3:.1f} GB free of {dev.get('vram_total', 0) / 1024**3:.1f} GB")
     ok = True
-    for folder, expected in (("diffusion_models", DEFAULT_UNET), ("text_encoders", DEFAULT_CLIP), ("vae", DEFAULT_VAE)):
+    for folder, expected, required in (
+        ("diffusion_models", DEFAULT_UNET, True),
+        ("diffusion_models", TURBO_UNET, False),
+        ("text_encoders", DEFAULT_CLIP, True),
+        ("vae", DEFAULT_VAE, True),
+    ):
         try:
             models = _get_json(f"{base_url}/api/models/{folder}")
         except ComfyError as exc:
@@ -140,9 +150,10 @@ def print_status(base_url: str) -> int:
             ok = False
             continue
         present = expected in models
-        ok = ok and present
-        print(f"  {folder}/{expected}: {'OK' if present else 'MISSING'}")
-        if not present and models:
+        ok = ok and (present or not required)
+        label = "OK" if present else ("MISSING" if required else "not installed (optional, enables turbo=true)")
+        print(f"  {folder}/{expected}: {label}")
+        if not present and required and models:
             print(f"      found instead: {', '.join(models)}")
     try:
         queue = _get_json(f"{base_url}/api/queue")
@@ -208,6 +219,7 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=None, help="Seed (default: random)")
     parser.add_argument("--sampler", default="euler", choices=SAMPLERS, help="Sampler (default euler)")
     parser.add_argument("--scheduler", default="simple", choices=SCHEDULERS, help="Scheduler (default simple)")
+    parser.add_argument("--turbo", action="store_true", help=f"Use the Turbo checkpoint ({TURBO_UNET}): {TURBO_STEPS} steps with a fixed sigma schedule (~3x faster). --steps/--scheduler are ignored.")
     parser.add_argument("--edit", action="append", default=[], metavar="IMAGE", help="Reference image for edit mode (repeatable, up to 16). The first is the edit target.")
     parser.add_argument("--resolution", type=int, default=1024, help="Edit mode: total pixel budget for references (default 1024; 0 keeps original sizes)")
     parser.add_argument("--timeout", type=float, default=1800.0, help="Seconds to wait for the result (default 1800)")
@@ -222,6 +234,11 @@ def main() -> int:
 
     seed = args.seed if args.seed is not None else random.SystemRandom().randrange(0, 2**63)
     edit_mode = bool(args.edit)
+    turbo = args.turbo
+    unet_name = TURBO_UNET if turbo else DEFAULT_UNET
+    steps = TURBO_STEPS if turbo else args.steps
+    scheduler = "manual sigmas" if turbo else args.scheduler
+    model_label = "Turbo" if turbo else "base"
 
     if edit_mode:
         prompt = args.prompt or "Make <image1> look like a cinematic film still, photorealistic, natural lighting"
@@ -237,20 +254,22 @@ def main() -> int:
             names.append(upload_image(base_url, path))
         graph = build_edit(
             prompt=prompt, image_names=names, negative_prompt=args.negative_prompt, resolution=args.resolution,
-            steps=args.steps, cfg=args.cfg, seed=seed, sampler=args.sampler, scheduler=args.scheduler,
-            filename_prefix=args.prefix or "qwen_test_edit",
+            steps=steps, cfg=args.cfg, seed=seed, sampler=args.sampler, scheduler=scheduler,
+            filename_prefix=args.prefix or ("qwen_test_turbo_edit" if turbo else "qwen_test_edit"),
+            unet_name=unet_name, turbo=turbo, sigmas=TURBO_SIGMAS,
         )
-        print(f"Edit mode: {len(names)} reference image(s), resolution budget {args.resolution}, seed {seed}")
+        print(f"Edit mode ({model_label}): {len(names)} reference image(s), resolution budget {args.resolution}, seed {seed}")
     else:
         prompt = args.prompt or DEFAULT_PROMPT
         if not (256 <= args.width <= 2048 and args.width % 32 == 0 and 256 <= args.height <= 2048 and args.height % 32 == 0):
             parser.error("--width/--height must be multiples of 32 between 256 and 2048")
         graph = build_txt2img(
             prompt=prompt, negative_prompt=args.negative_prompt, width=args.width, height=args.height,
-            steps=args.steps, cfg=args.cfg, seed=seed, sampler=args.sampler, scheduler=args.scheduler,
-            filename_prefix=args.prefix or "qwen_test",
+            steps=steps, cfg=args.cfg, seed=seed, sampler=args.sampler, scheduler=scheduler,
+            filename_prefix=args.prefix or ("qwen_test_turbo" if turbo else "qwen_test"),
+            unet_name=unet_name, turbo=turbo, sigmas=TURBO_SIGMAS,
         )
-        print(f"Text-to-image: {args.width}x{args.height}, {args.steps} steps, cfg {args.cfg}, {args.sampler}/{args.scheduler}, seed {seed}")
+        print(f"Text-to-image ({model_label}): {args.width}x{args.height}, {steps} steps, cfg {args.cfg}, {args.sampler}/{scheduler}, seed {seed}")
 
     print(f"Prompt: {prompt[:160]}{'...' if len(prompt) > 160 else ''}")
     print(f"Submitting to {base_url} ...")

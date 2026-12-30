@@ -26,6 +26,13 @@ for entry in "${MODEL_FILES[@]}"; do
   IFS='|' read -r rel_path _sha _size <<< "$entry"
   [[ -f "$BASE_DIR/models/$rel_path" ]] || warn "Missing model file: $BASE_DIR/models/$rel_path (run ./install.sh)."
 done
+# The Turbo checkpoint is optional; mention it only when present.
+for entry in "${TURBO_MODEL_FILES[@]}"; do
+  IFS='|' read -r rel_path _sha _size <<< "$entry"
+  if [[ -f "$BASE_DIR/models/$rel_path" ]]; then
+    log "Turbo checkpoint found: $rel_path (turbo=true / --turbo available)."
+  fi
+done
 
 LISTEN="${QWEN_LISTEN:-0.0.0.0}"
 PORT="${QWEN_PORT:-8188}"

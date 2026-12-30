@@ -16,6 +16,13 @@ DEFAULT_UNET = "qwen_image_2.1_int8_convrot.safetensors"
 DEFAULT_CLIP = "qwen3vl_8b_w4a8.safetensors"
 DEFAULT_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 
+# Turbo checkpoint: distilled for 8 steps with a fixed sigma schedule (official ComfyUI
+# templates image_qwen_image_2_1_turbo_t2i / _turbo_image_edit). It replaces the diffusion
+# model file only; the text encoder and VAE stay the same.
+TURBO_UNET = "qwen_image_2.1_turbo_int8_convrot.safetensors"
+TURBO_SIGMAS = "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
+TURBO_STEPS = 8
+
 # KSampler.SAMPLERS / KSampler.SCHEDULERS as registered by ComfyUI cf82f2ac (v0.50.0-18).
 SAMPLERS = (
     "euler", "euler_cfg_pp", "euler_ancestral", "euler_ancestral_cfg_pp", "heun", "heunpp2",
@@ -99,6 +106,42 @@ def _tail(filename_prefix: str) -> dict[str, dict[str, Any]]:
     }
 
 
+def _turbo_sampler(
+    *,
+    seed: int,
+    cfg: float,
+    sampler: str,
+    sigmas: str,
+    positive: list[Any],
+    negative: list[Any],
+    latent: list[Any],
+) -> dict[str, dict[str, Any]]:
+    """SamplerCustomAdvanced chain used by the official Turbo templates.
+
+    The Turbo checkpoint is distilled for the fixed 8-step sigma schedule in ``sigmas``;
+    ``cfg`` 1.0 makes CFGGuider skip the negative pass (ComfyUI's cfg==1 optimization).
+    """
+    return {
+        "7": {
+            "class_type": "SamplerCustomAdvanced",
+            "inputs": {
+                "noise": ["20", 0],
+                "guider": ["21", 0],
+                "sampler": ["22", 0],
+                "sigmas": ["23", 0],
+                "latent_image": latent,
+            },
+        },
+        "20": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
+        "21": {
+            "class_type": "CFGGuider",
+            "inputs": {"model": ["2", 0], "positive": positive, "negative": negative, "cfg": cfg},
+        },
+        "22": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": sampler}},
+        "23": {"class_type": "ManualSigmas", "inputs": {"sigmas": sigmas}},
+    }
+
+
 def build_txt2img(
     *,
     prompt: str,
@@ -116,8 +159,15 @@ def build_txt2img(
     vae_name: str = DEFAULT_VAE,
     cache_device: str = "auto",
     cache_dtype: str = "default",
+    turbo: bool = False,
+    sigmas: str = TURBO_SIGMAS,
 ) -> dict[str, dict[str, Any]]:
-    """Text-to-image graph. Output size comes from EmptyLatentImage (multiples of 32 recommended)."""
+    """Text-to-image graph. Output size comes from EmptyLatentImage (multiples of 32 recommended).
+
+    With ``turbo=True`` the Turbo checkpoint is sampled with SamplerCustomAdvanced and the
+    fixed 8-step sigma schedule (``steps``/``scheduler`` are ignored; ``sampler`` and ``cfg``
+    still apply).
+    """
     graph: dict[str, dict[str, Any]] = _loaders(
         unet_name=unet_name, clip_name=clip_name, vae_name=vae_name,
         cache_device=cache_device, cache_dtype=cache_dtype,
@@ -135,10 +185,16 @@ def build_txt2img(
         "class_type": "EmptyLatentImage",
         "inputs": {"width": width, "height": height, "batch_size": 1},
     }
-    graph["7"] = _sampler(
-        seed=seed, steps=steps, cfg=cfg, sampler=sampler, scheduler=scheduler,
-        positive=["5", 0], negative=["5", 1], latent=["6", 0],
-    )
+    if turbo:
+        graph.update(_turbo_sampler(
+            seed=seed, cfg=cfg, sampler=sampler, sigmas=sigmas,
+            positive=["5", 0], negative=["5", 1], latent=["6", 0],
+        ))
+    else:
+        graph["7"] = _sampler(
+            seed=seed, steps=steps, cfg=cfg, sampler=sampler, scheduler=scheduler,
+            positive=["5", 0], negative=["5", 1], latent=["6", 0],
+        )
     graph.update(_tail(filename_prefix))
     return graph
 
@@ -160,6 +216,8 @@ def build_edit(
     vae_name: str = DEFAULT_VAE,
     cache_device: str = "auto",
     cache_dtype: str = "default",
+    turbo: bool = False,
+    sigmas: str = TURBO_SIGMAS,
 ) -> dict[str, dict[str, Any]]:
     """Image edit / multi-reference graph.
 
@@ -167,6 +225,7 @@ def build_edit(
     ``POST /upload/image``). The first image is the edit target and defines the output
     canvas; refer to the images in ``prompt`` as ``<image1>``, ``<image2>``, ...
     ``resolution`` is a total pixel budget (0 keeps each reference at its own size).
+    With ``turbo=True`` the Turbo checkpoint is sampled with the fixed 8-step sigma schedule.
     """
     if not image_names:
         raise ValueError("build_edit requires at least one reference image")
@@ -190,9 +249,15 @@ def build_edit(
         encode_inputs[f"images.image_{index}"] = [node_id, 0]
     graph["5"] = {"class_type": "TextEncodeQwenImage21", "inputs": encode_inputs}
     # Output slot 2 of TextEncodeQwenImage21 is an empty latent sized to the first reference image.
-    graph["7"] = _sampler(
-        seed=seed, steps=steps, cfg=cfg, sampler=sampler, scheduler=scheduler,
-        positive=["5", 0], negative=["5", 1], latent=["5", 2],
-    )
+    if turbo:
+        graph.update(_turbo_sampler(
+            seed=seed, cfg=cfg, sampler=sampler, sigmas=sigmas,
+            positive=["5", 0], negative=["5", 1], latent=["5", 2],
+        ))
+    else:
+        graph["7"] = _sampler(
+            seed=seed, steps=steps, cfg=cfg, sampler=sampler, scheduler=scheduler,
+            positive=["5", 0], negative=["5", 1], latent=["5", 2],
+        )
     graph.update(_tail(filename_prefix))
     return graph

@@ -28,3 +28,9 @@ MODEL_FILES=(
   "text_encoders/qwen3vl_8b_w4a8.safetensors|7754425e55e7bea2bfde4dde59a4cc236cb44e5ee9c215ea66ef8d47012824eb|6312105364"
   "vae/qwen_image_2.1_vae_bf16.safetensors|bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9|675509688"
 )
+
+# Optional Turbo checkpoint (8-step distilled variant, same text encoder and VAE).
+# Downloaded only when QWEN_INSTALL_TURBO=1 (or ./install.sh --turbo).
+TURBO_MODEL_FILES=(
+  "diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors|8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c|7256787829"
+)

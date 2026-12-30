@@ -46,6 +46,9 @@ from workflows import (
     DEFAULT_VAE,
     SAMPLERS,
     SCHEDULERS,
+    TURBO_SIGMAS,
+    TURBO_STEPS,
+    TURBO_UNET,
     build_edit,
     build_txt2img,
 )
@@ -83,6 +86,12 @@ class Settings:
     save_dir: Path | None
     image_roots: tuple[Path, ...]
     max_upload_mb: float
+    turbo_unet_name: str
+    turbo_sigmas: str
+
+    @property
+    def turbo_enabled(self) -> bool:
+        return bool(self.turbo_unet_name)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -90,6 +99,9 @@ class Settings:
         roots = [Path(p).expanduser() for p in os.environ.get("QWEN_IMAGE_ROOTS", "").split(os.pathsep) if p.strip()]
         if save_dir and Path(save_dir).expanduser() not in roots:
             roots.append(Path(save_dir).expanduser())
+        # QWEN_TURBO_UNET_NAME: Turbo checkpoint file. Defaults to the official Turbo int8 file;
+        # set it to an empty string to disable the turbo option entirely.
+        turbo_unet = os.environ.get("QWEN_TURBO_UNET_NAME", TURBO_UNET).strip()
         return cls(
             comfyui_url=os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").strip(),
             unet_name=os.environ.get("QWEN_UNET_NAME", DEFAULT_UNET).strip(),
@@ -105,6 +117,8 @@ class Settings:
             save_dir=Path(save_dir).expanduser() if save_dir else None,
             image_roots=tuple(roots),
             max_upload_mb=_env_float("QWEN_MAX_UPLOAD_MB", 25.0),
+            turbo_unet_name=turbo_unet,
+            turbo_sigmas=os.environ.get("QWEN_TURBO_SIGMAS", TURBO_SIGMAS).strip() or TURBO_SIGMAS,
         )
 
 
@@ -129,14 +143,16 @@ INSTRUCTIONS = """\
 Image generation and editing with Qwen-Image-2.1 (int8 diffusion model + w4a8 text encoder) running in ComfyUI on a DGX Spark.
 
 Tools:
-- generate_image: text-to-image. Returns the PNG inline (and saves it on the server when QWEN_SAVE_DIR is configured).
-- edit_image: instruction-based editing / multi-reference composition from 1-16 reference images. Mention them in the prompt as <image1>, <image2>, ...; image 1 is the edit target and defines the output canvas.
+- generate_image: text-to-image. Returns the PNG inline (and saves it on the server when QWEN_SAVE_DIR is configured). Pass turbo=true for the faster 8-step Turbo checkpoint.
+- edit_image: instruction-based editing / multi-reference composition from 1-16 reference images. Mention them in the prompt as <image1>, <image2>, ...; image 1 is the edit target and defines the output canvas. Pass turbo=true for the faster 8-step Turbo checkpoint.
 - get_status: checks that ComfyUI is reachable, lists loaded models and queue length.
 - cancel_job: interrupts the running job (or a specific prompt_id).
 
 Notes:
 - A 1024x1024 image at 25 steps takes roughly 20-30 seconds on one DGX Spark (measured on qspark04); larger sizes and more steps take proportionally longer. Calls block until the image is ready, so use a generous timeout and do not start parallel generations (ComfyUI runs one prompt at a time).
 - Defaults follow the official ComfyUI template: 1024x1024, 25 steps, cfg 1.0, sampler euler, scheduler simple. Keep cfg at 1.0 unless you also use a negative prompt. Use multiples of 32 for width/height; 2048x2048 is supported natively but much slower.
+- turbo=true switches to the Qwen-Image-2.1 Turbo checkpoint: 8 steps with a fixed sigma schedule (euler), roughly 3x faster, slightly lower fidelity. It is available only when get_status reports models_ready.turbo_unet=true. With turbo=true the steps and scheduler arguments are ignored; keep cfg 1.0 and sampler euler.
+- Multi-reference edits on the base model are slow: 1 reference takes about 2-5 minutes, 5 references at resolution 1536 about 15 minutes. Prefer resolution 1024 and 1-3 references, or turbo=true for drafts.
 - For a transparent PNG, wrap the prompt as: "This is an RGBA format image with transparency. <description>. The image has an alpha channel and a transparent background."
 - Always report the seed and the saved file path from the tool result so the user can reproduce or find the image.
 """
@@ -160,10 +176,10 @@ def _state(ctx: Context) -> AppState:
     return ctx.request_context.lifespan_context
 
 
-def _validate_sampling(sampler: str, scheduler: str, steps: int, cfg: float, width: int | None = None, height: int | None = None) -> None:
+def _validate_sampling(sampler: str, scheduler: str | None, steps: int, cfg: float, width: int | None = None, height: int | None = None) -> None:
     if sampler not in SAMPLERS:
         raise ToolError(f"Unknown sampler {sampler!r}. Valid values: {', '.join(SAMPLERS)}")
-    if scheduler not in SCHEDULERS:
+    if scheduler is not None and scheduler not in SCHEDULERS:
         raise ToolError(f"Unknown scheduler {scheduler!r}. Valid values: {', '.join(SCHEDULERS)}")
     if not 1 <= steps <= 200:
         raise ToolError("steps must be between 1 and 200")
@@ -172,6 +188,13 @@ def _validate_sampling(sampler: str, scheduler: str, steps: int, cfg: float, wid
     for label, value in (("width", width), ("height", height)):
         if value is not None and not (256 <= value <= 2048 and value % 32 == 0):
             raise ToolError(f"{label} must be a multiple of 32 between 256 and 2048 (got {value})")
+
+
+def _require_turbo(settings: Settings) -> None:
+    if not settings.turbo_enabled:
+        raise ToolError("turbo=true was requested but the Turbo model is disabled on this server (QWEN_TURBO_UNET_NAME is empty). Use turbo=false.")
+    if settings.turbo_unet_name == settings.unet_name:
+        raise ToolError("turbo=true was requested but QWEN_TURBO_UNET_NAME points at the base model. Set it to the Turbo checkpoint file.")
 
 
 def _resolve_seed(seed: int | None) -> int:
@@ -344,7 +367,9 @@ async def _run_job(
     description=(
         "Generate a photorealistic or illustrative image from a text prompt with Qwen-Image-2.1. "
         "Returns the PNG inline plus a JSON summary (seed, prompt_id, saved path). "
-        "Blocks until the image is ready (typically 20-30 s for 1024x1024 at 25 steps on a DGX Spark)."
+        "Blocks until the image is ready (typically 20-30 s for 1024x1024 at 25 steps on a DGX Spark). "
+        "Set turbo=true to use the Turbo checkpoint instead: 8 steps with a fixed sigma schedule, roughly 3x faster, slightly lower fidelity. "
+        "Turbo is only available when the Turbo model file is installed on the server (see get_status)."
     ),
     annotations=_GEN_ANNOTATIONS,
     structured_output=False,
@@ -355,11 +380,12 @@ async def generate_image(
     negative_prompt: Annotated[str, Field(description="What to avoid. Only has an effect when cfg > 1.0.")] = "",
     width: Annotated[int | None, Field(description="Output width in pixels, multiple of 32 (256-2048). Defaults to the server's QWEN_DEFAULT_WIDTH (1024, the 1 MP size); 2048 is native 2K.")] = None,
     height: Annotated[int | None, Field(description="Output height in pixels, multiple of 32 (256-2048). Defaults to the server's QWEN_DEFAULT_HEIGHT (1024).")] = None,
-    steps: Annotated[int | None, Field(description="Sampling steps. Defaults to QWEN_DEFAULT_STEPS (25, the template default); the official pipeline uses 40-50 with euler.")] = None,
+    steps: Annotated[int | None, Field(description="Sampling steps. Defaults to QWEN_DEFAULT_STEPS (25, the template default); the official pipeline uses 40-50 with euler. Ignored when turbo=true (Turbo uses a fixed 8-step schedule).")] = None,
     cfg: Annotated[float | None, Field(description="Classifier-free guidance. Defaults to QWEN_DEFAULT_CFG (1.0). Keep 1.0 for the official Qwen-Image 2.1 path; raise only when using a negative prompt.")] = None,
     seed: Annotated[int | None, Field(description="Random seed for reproducibility. Omit for a random seed (the used seed is returned).")] = None,
-    sampler: Annotated[str | None, Field(description="KSampler sampler name, e.g. euler (default), dpmpp_2m, res_multistep.")] = None,
-    scheduler: Annotated[str | None, Field(description="KSampler scheduler name: simple (default), karras, beta, sgm_uniform, ...")] = None,
+    sampler: Annotated[str | None, Field(description="Sampler name, e.g. euler (default), dpmpp_2m, res_multistep. With turbo=true keep euler (the official Turbo sampler).")] = None,
+    scheduler: Annotated[str | None, Field(description="KSampler scheduler name: simple (default), karras, beta, sgm_uniform, ... Ignored when turbo=true (Turbo uses a fixed sigma schedule).")] = None,
+    turbo: Annotated[bool, Field(description="Use the Qwen-Image-2.1 Turbo checkpoint (8 steps, fixed sigma schedule, ~3x faster, slightly lower fidelity). Requires the Turbo model file on the server.")] = False,
     filename_prefix: Annotated[str, Field(description="Prefix for the file saved in ComfyUI's output folder. May contain a subfolder like 'copilot/portrait'.")] = "qwen_image_2_1",
     timeout_seconds: Annotated[float | None, Field(description="How long to wait for the result. Defaults to the server's QWEN_MAX_WAIT_SECONDS (1800).")] = None,
 ) -> list:
@@ -371,10 +397,16 @@ async def generate_image(
     cfg = settings.default_cfg if cfg is None else cfg
     sampler = settings.default_sampler if sampler is None else sampler
     scheduler = settings.default_scheduler if scheduler is None else scheduler
-    _validate_sampling(sampler, scheduler, steps, cfg, width, height)
+    if turbo:
+        _require_turbo(settings)
+        steps = TURBO_STEPS
+        scheduler = "manual sigmas"
+    # Turbo ignores the scheduler (fixed sigma schedule), so only validate it for the base model.
+    _validate_sampling(sampler, None if turbo else scheduler, steps, cfg, width, height)
     if not prompt.strip():
         raise ToolError("prompt must not be empty")
     used_seed = _resolve_seed(seed)
+    unet_name = settings.turbo_unet_name if turbo else settings.unet_name
     graph = build_txt2img(
         prompt=prompt,
         negative_prompt=negative_prompt,
@@ -386,12 +418,15 @@ async def generate_image(
         sampler=sampler,
         scheduler=scheduler,
         filename_prefix=filename_prefix,
-        unet_name=settings.unet_name,
+        unet_name=unet_name,
         clip_name=settings.clip_name,
         vae_name=settings.vae_name,
+        turbo=turbo,
+        sigmas=settings.turbo_sigmas,
     )
     meta = {
         "mode": "txt2img",
+        "model": "turbo" if turbo else "base",
         "prompt": prompt,
         "negative_prompt": negative_prompt,
         "width": width,
@@ -401,8 +436,10 @@ async def generate_image(
         "seed": used_seed,
         "sampler": sampler,
         "scheduler": scheduler,
-        "models": {"unet": settings.unet_name, "clip": settings.clip_name, "vae": settings.vae_name},
+        "models": {"unet": unet_name, "clip": settings.clip_name, "vae": settings.vae_name},
     }
+    if turbo:
+        meta["sigmas"] = settings.turbo_sigmas
     return await _run_job(ctx, graph, meta=meta, timeout_seconds=timeout_seconds)
 
 
@@ -412,7 +449,8 @@ async def generate_image(
         "Edit or compose images with Qwen-Image-2.1 from 1-16 reference images and an instruction prompt. "
         "Refer to the images in the prompt as <image1>, <image2>, ...; image 1 is the edit target and defines the output canvas. "
         "Each entry of 'images' is either an absolute file path on the MCP server (inside QWEN_IMAGE_ROOTS) or a base64 / data:image/...;base64 URI. "
-        "Returns the PNG inline plus a JSON summary."
+        "Returns the PNG inline plus a JSON summary. "
+        "Multi-reference edits are slow on the base model (1 ref ~2-5 min, 5 refs at resolution 1536 ~15 min); keep resolution at 1024 and references to 1-3, or set turbo=true for the 8-step Turbo checkpoint (~3x faster, slightly lower fidelity)."
     ),
     annotations=_GEN_ANNOTATIONS,
     structured_output=False,
@@ -422,12 +460,13 @@ async def edit_image(
     prompt: Annotated[str, Field(description="Editing instruction. Mention reference images as <image1>, <image2>, ... e.g. 'Replace the shirt in <image1> with the one from <image2>'.")],
     images: Annotated[list[str], Field(description="1-16 reference images: absolute paths on the MCP server or base64/data-URI strings. The first image is the edit target.")],
     negative_prompt: Annotated[str, Field(description="What to avoid. Only has an effect when cfg > 1.0.")] = "",
-    resolution: Annotated[int, Field(description="Total pixel budget the reference images are resized to (multiple of 32, 0-4096). 1024 is the official default; 0 keeps each reference at its own size.")] = 1024,
-    steps: Annotated[int | None, Field(description="Sampling steps. Defaults to QWEN_DEFAULT_STEPS (25, the template default).")] = None,
+    resolution: Annotated[int, Field(description="Total pixel budget the reference images are resized to (multiple of 32, 0-4096). 1024 is the official default; 0 keeps each reference at its own size. Values above 1024 with several references are very slow.")] = 1024,
+    steps: Annotated[int | None, Field(description="Sampling steps. Defaults to QWEN_DEFAULT_STEPS (25, the template default). Ignored when turbo=true (Turbo uses a fixed 8-step schedule).")] = None,
     cfg: Annotated[float | None, Field(description="Classifier-free guidance. Defaults to QWEN_DEFAULT_CFG (1.0). Keep 1.0 for the official path.")] = None,
     seed: Annotated[int | None, Field(description="Random seed for reproducibility. Omit for a random seed.")] = None,
-    sampler: Annotated[str | None, Field(description="KSampler sampler name, e.g. euler (default).")] = None,
-    scheduler: Annotated[str | None, Field(description="KSampler scheduler name: simple (default), karras, ...")] = None,
+    sampler: Annotated[str | None, Field(description="Sampler name, e.g. euler (default). With turbo=true keep euler (the official Turbo sampler).")] = None,
+    scheduler: Annotated[str | None, Field(description="KSampler scheduler name: simple (default), karras, ... Ignored when turbo=true (Turbo uses a fixed sigma schedule).")] = None,
+    turbo: Annotated[bool, Field(description="Use the Qwen-Image-2.1 Turbo checkpoint (8 steps, fixed sigma schedule, ~3x faster, slightly lower fidelity). Requires the Turbo model file on the server.")] = False,
     filename_prefix: Annotated[str, Field(description="Prefix for the file saved in ComfyUI's output folder.")] = "qwen_image_2_1_edit",
     timeout_seconds: Annotated[float | None, Field(description="How long to wait for the result. Defaults to the server's QWEN_MAX_WAIT_SECONDS (1800).")] = None,
 ) -> list:
@@ -438,7 +477,12 @@ async def edit_image(
     cfg = settings.default_cfg if cfg is None else cfg
     sampler = settings.default_sampler if sampler is None else sampler
     scheduler = settings.default_scheduler if scheduler is None else scheduler
-    _validate_sampling(sampler, scheduler, steps, cfg)
+    if turbo:
+        _require_turbo(settings)
+        steps = TURBO_STEPS
+        scheduler = "manual sigmas"
+    # Turbo ignores the scheduler (fixed sigma schedule), so only validate it for the base model.
+    _validate_sampling(sampler, None if turbo else scheduler, steps, cfg)
     if not prompt.strip():
         raise ToolError("prompt must not be empty")
     if not 1 <= len(images) <= 16:
@@ -457,6 +501,7 @@ async def edit_image(
         except ComfyError as exc:
             raise ToolError(f"Uploading reference image {index} failed: {exc}") from exc
 
+    unet_name = settings.turbo_unet_name if turbo else settings.unet_name
     graph = build_edit(
         prompt=prompt,
         image_names=uploaded,
@@ -468,12 +513,15 @@ async def edit_image(
         sampler=sampler,
         scheduler=scheduler,
         filename_prefix=filename_prefix,
-        unet_name=settings.unet_name,
+        unet_name=unet_name,
         clip_name=settings.clip_name,
         vae_name=settings.vae_name,
+        turbo=turbo,
+        sigmas=settings.turbo_sigmas,
     )
     meta = {
         "mode": "edit",
+        "model": "turbo" if turbo else "base",
         "prompt": prompt,
         "negative_prompt": negative_prompt,
         "reference_images": uploaded,
@@ -483,8 +531,10 @@ async def edit_image(
         "seed": used_seed,
         "sampler": sampler,
         "scheduler": scheduler,
-        "models": {"unet": settings.unet_name, "clip": settings.clip_name, "vae": settings.vae_name},
+        "models": {"unet": unet_name, "clip": settings.clip_name, "vae": settings.vae_name},
     }
+    if turbo:
+        meta["sigmas"] = settings.turbo_sigmas
     return await _run_job(ctx, graph, meta=meta, timeout_seconds=timeout_seconds)
 
 
@@ -501,6 +551,12 @@ async def get_status(ctx: Context) -> str:
         "comfyui_url": settings.comfyui_url,
         "reachable": False,
         "expected_models": {"unet": settings.unet_name, "clip": settings.clip_name, "vae": settings.vae_name},
+        "turbo": {
+            "enabled": settings.turbo_enabled,
+            "unet": settings.turbo_unet_name or None,
+            "steps": TURBO_STEPS if settings.turbo_enabled else None,
+            "sigmas": settings.turbo_sigmas if settings.turbo_enabled else None,
+        },
         "defaults": {
             "width": settings.default_width,
             "height": settings.default_height,
@@ -549,6 +605,7 @@ async def get_status(ctx: Context) -> str:
                 "unet": settings.unet_name in models["diffusion_models"],
                 "clip": settings.clip_name in models["text_encoders"],
                 "vae": settings.vae_name in models["vae"],
+                "turbo_unet": bool(settings.turbo_enabled and settings.turbo_unet_name in models["diffusion_models"]),
             },
         }
     )

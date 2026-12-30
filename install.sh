@@ -3,13 +3,15 @@
 #
 #   git clone https://github.com/vesatikkanen/qwen-image-2.1-spark.git
 #   cd qwen-image-2.1-spark
-#   ./install.sh
+#   ./install.sh              # base model (int8 + w4a8)
+#   ./install.sh --turbo      # also download the Turbo checkpoint (8 steps, ~3x faster)
 #
 # What it does:
 #   1. Checks the machine (aarch64 Linux, Python 3.12, NVIDIA GPU, free disk space).
 #   2. Clones ComfyUI at a pinned commit into ./ComfyUI.
 #   3. Creates ./.venv and installs PyTorch cu130 + ComfyUI requirements.
 #   4. Downloads the three model files into ./data/models with resume + SHA-256 verification.
+#      With --turbo (or QWEN_INSTALL_TURBO=1) the Turbo diffusion model is downloaded too.
 #
 # Safe to re-run: finished steps are skipped. Override locations with QWEN_VENV_DIR,
 # QWEN_COMFY_DIR, QWEN_BASE_DIR (see scripts/lib.sh).
@@ -17,6 +19,15 @@ set -euo pipefail
 
 # shellcheck source=scripts/lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/lib.sh"
+
+INSTALL_TURBO="${QWEN_INSTALL_TURBO:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --turbo) INSTALL_TURBO=1 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) printf 'Unknown argument: %s (supported: --turbo, --help)\n' "$arg" >&2; exit 2 ;;
+  esac
+done
 
 log()  { printf '\033[1;34m[install]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[install] WARNING:\033[0m %s\n' "$*" >&2; }
@@ -194,6 +205,13 @@ for entry in "${MODEL_FILES[@]}"; do
   IFS='|' read -r rel_path sha size <<< "$entry"
   download_model "$rel_path" "$sha" "$size" || FAILED=1
 done
+if [[ "$INSTALL_TURBO" == "1" ]]; then
+  log "Turbo checkpoint requested: downloading the optional Turbo diffusion model."
+  for entry in "${TURBO_MODEL_FILES[@]}"; do
+    IFS='|' read -r rel_path sha size <<< "$entry"
+    download_model "$rel_path" "$sha" "$size" || FAILED=1
+  done
+fi
 if (( FAILED )); then
   die "Some model downloads did not finish. Re-run ./install.sh (finished files are skipped, partial files resume)."
 fi
@@ -204,3 +222,6 @@ mkdir -p "$BASE_DIR/input" "$BASE_DIR/output" "$BASE_DIR/temp" "$BASE_DIR/user" 
 log "Installation complete."
 log "Start the server with:  ./start.sh"
 log "Then test it with:      python3 scripts/test_generate.py --url http://127.0.0.1:8188"
+if [[ "$INSTALL_TURBO" != "1" ]]; then
+  log "Optional: ./install.sh --turbo downloads the 8-step Turbo checkpoint (~7.3 GB) for ~3x faster generation."
+fi
